@@ -26,9 +26,21 @@ equations env@(Env types) term expected = case term of
   Var name -> case Map.lookup name types of
     Nothing -> throwError ("Свободная переменная: " <> name)
     Just ty -> pure [(expected, ty)]
-  Lam _ _ -> todo "equations.Lam"
-  App _ _ -> todo "equations.App"
-  If {} -> todo "equations.If"
+  Lam name body -> do
+    argTy <- fresh
+    resTy <- fresh
+    bodyEqs <- equations (Env (Map.insert name argTy types)) body resTy
+    pure ((expected, argTy :-> resTy) : bodyEqs)
+  App fun arg -> do
+    argTy <- fresh
+    funEqs <- equations env fun (argTy :-> expected)
+    argEqs <- equations env arg argTy
+    pure (funEqs ++ argEqs)
+  If cond th el -> do
+    condEqs <- equations env cond TBool
+    thEqs <- equations env th expected
+    elEqs <- equations env el expected
+    pure (condEqs ++ thEqs ++ elEqs)
 
 
 -- 1.2. Главный унификатор.
@@ -37,7 +49,23 @@ equations env@(Env types) term expected = case term of
 -- сообщите причину отказа.
 
 unify :: MonadError String m => Ty -> Ty -> m SubstTy
-unify = todo "unify"
+unify t1 t2 = case (t1, t2) of
+  (TInt, TInt) -> pure mempty
+  (TBool, TBool) -> pure mempty
+  (TVar a, TVar b) | a == b -> pure mempty
+  (TVar a, t) -> bindVar a t
+  (t, TVar b) -> bindVar b t
+  (a1 :-> r1, a2 :-> r2) -> do
+    s1 <- unify a1 a2
+    s2 <- unify (appSubstTy s1 r1) (appSubstTy s1 r2)
+    pure (s2 <> s1)
+  _ -> throwError ("Не удалось унифицировать типы " <> show t1 <> " и " <> show t2)
+
+bindVar :: MonadError String m => TyName -> Ty -> m SubstTy
+bindVar name ty
+  | name `Set.member` freeTVars ty =
+      throwError ("Типовая переменная " <> name <> " входит в " <> show ty)
+  | otherwise = pure (substTyOf [(name, ty)])
 
 
 -- 1.3. Решение системы уравнений.
@@ -47,7 +75,11 @@ unify = todo "unify"
 -- В Types даны применение и композиция подстановок.
 
 solve :: MonadError String m => [Equation] -> m SubstTy
-solve = todo "solve"
+solve [] = pure mempty
+solve ((t1, t2) : eqs) = do
+  s <- unify t1 t2
+  rest <- solve (map (\(a, b) -> (appSubstTy s a, appSubstTy s b)) eqs)
+  pure (rest <> s)
 
 
 -- 1.4. Главный тип замкнутого терма.
@@ -56,5 +88,8 @@ solve = todo "solve"
 -- к типу корня. Если у терма нет типа, верните ошибку.
 
 inferClosed :: Expr -> Either String Ty
-inferClosed _term = runInfer do
-  todo "inferClosed"
+inferClosed term = runInfer do
+  expected <- fresh
+  eqs <- equations (envOf []) term expected
+  subst <- solve eqs
+  pure (appSubstTy subst expected)
